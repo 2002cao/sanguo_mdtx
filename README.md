@@ -147,7 +147,9 @@ python scripts/extract-login-from-log.py --dir "D:\bilibili Game\NSLG\NSLG Game\
 | `-uid` / `-token` | `Account:white_list_check <token> BL_<uid> <avatarId>` |
 | `-ticket` | `OnDefPropertiesChanged token <base64>` |
 | `-ts` | `OnDefPropertiesChanged timestamp <unix>` |
-| `-ver` | `Restart patch begin ... 1.39.1@<hash>` 的最后一个版本号 |
+| `-ver` | `Restart patch begin ... 1.39.2@<hash>` / `Client version is ...` 的最后一个版本号（取最新日志，见下方兜底） |
+
+版本兜底：`-ver` 与凭证解耦，始终取**最新**来源——依次尝试按 mtime 排序的最新日志（含补丁日志 `patch_log_1.txt`）、环境变量 `NSLG_VER`、脚本内置默认值；也可用 `--ver` 强制指定。这样更新后客户端还没重新登录时，凭证仍可取自旧日志，而版本用新版本，避免 `code=102`。
 
 ticket 有效期 = 客户端登录时刻 + 5 小时；过期后脚本会提示，需要在客户端重新登录一次。
 日志含账号凭证，请勿提交到版本库或外发。
@@ -173,7 +175,7 @@ bash scripts/afk.sh --dry-run  # 只取票并打印命令，不登录
 行为：
 
 * 每次重连都会重新执行 `extract-login-from-log.py`，最新日志里有未过期 ticket 就能自动续；
-* 自动读取日志里的 bundle 版本作为 `-ver`（当前 `1.39.1`）；版本不匹配时服务端会回 `code=102`；
+* 自动读取日志里的 bundle 版本作为 `-ver`（当前 `1.39.2`，取最新日志/`patch_log_1.txt`，可用 `NSLG_VER` 兜底）；版本不匹配时服务端会回 `code=102`；
 * ticket 过期或服务端回 `code=14` 时自动停止，需要客户端重新登录一次；
 * 日志：`logs/afk-loop.out`、`logs/afk-run.out`、`logs/afk-retry.log`、`logs/afk-<日期>.log`；
 * 目标与参数可用环境变量覆盖：`MDTX_HOST`、`MDTX_PORT`、`MDTX_KEEPALIVE`、`MDTX_PING`、`NSLG_LOG_DIR`。

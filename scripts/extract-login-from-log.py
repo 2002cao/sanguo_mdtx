@@ -42,6 +42,8 @@ import time
 DEFAULT_LOG_DIR = r"D:\bilibili Game\NSLG\NSLG Game\LocalPersistentData"
 DEFAULT_HOST = "47.101.186.175"
 DEFAULT_PORT = 20010
+# 兜底版本号：日志/补丁日志都取不到时使用。也可用环境变量 NSLG_VER 覆盖。
+DEFAULT_VERSION = "1.39.2"
 
 LOGIN_OK = "account_bilibili_loginResponse code 0"
 
@@ -50,6 +52,10 @@ RE_TOKEN = re.compile(r"white_list_check ([0-9A-Fa-f]{32}) (BL_\w+)")
 RE_TICKET = re.compile(r"OnDefPropertiesChanged token (\S+)")
 RE_TS = re.compile(r"OnDefPropertiesChanged timestamp (\d+)")
 RE_PATCH = re.compile(r"Restart patch begin[^\r\n]*")
+# 兜底：某些日志截断/未打出 Restart patch，但会有这行，bundle 版本同样在 @ 前。
+RE_CLIENT_VER = re.compile(r"Client version is [^\r\n]*")
+RE_SEMVER_AT = re.compile(r"(\d+\.\d+\.\d+)@[0-9a-f]+")
+RE_PATCH_LOG = "patch_log_1.txt"
 
 
 class ExtractError(Exception):
@@ -91,6 +97,40 @@ def valid_ticket(ticket: str) -> bool:
     return len(raw) == 32 and all(c in b"0123456789abcdefABCDEF" for c in raw)
 
 
+def bundle_versions(text: str) -> list[str]:
+    """从一段日志里找出 bundle 版本号（按出现顺序）。"""
+    out: list[str] = []
+    for pattern in (RE_PATCH, RE_CLIENT_VER):
+        for line in pattern.finditer(text):
+            out.extend(RE_SEMVER_AT.findall(line.group()))
+    return out
+
+
+def detect_version(paths: list[str], log_dir: str | None = None) -> tuple[str | None, str | None]:
+    """从「最新」的日志来源确定当前 bundle 版本，返回 (version, source)。
+
+    版本号与凭证解耦：凭证可能取自旧日志（新日志还没登录），但版本必须是最新的，
+    否则服务端回 code=102。按文件 mtime 从新到旧找第一个带版本的来源：
+      1. 候选日志 + 同目录 patch_log_1.txt（补丁下载日志）
+      2. 环境变量 NSLG_VER
+      3. 内置 DEFAULT_VERSION
+    """
+    sources = [p for p in paths if os.path.isfile(p)]
+    if log_dir:
+        plog = os.path.join(log_dir, RE_PATCH_LOG)
+        if os.path.isfile(plog) and plog not in sources:
+            sources.append(plog)
+    sources.sort(key=lambda f: os.path.getmtime(f), reverse=True)
+    for path in sources:
+        vers = bundle_versions(read_text(path))
+        if vers:
+            return vers[-1], path
+    env = os.environ.get("NSLG_VER", "").strip()
+    if env:
+        return env, "env:NSLG_VER"
+    return DEFAULT_VERSION, "builtin-default"
+
+
 def extract(path: str) -> dict[str, str | int]:
     text = read_text(path)
     idx = text.rfind(LOGIN_OK)
@@ -115,13 +155,10 @@ def extract(path: str) -> dict[str, str | int]:
     stamp = int(ts.group(1))
 
     # 登录请求的 version 字段要跟当前 bundle 版本一致，否则服务端回 code=102。
-    # 日志形如：Restart patch begin Windows-Release 1.39.0@xxx 1.0.0@xxx 1.39.1@xxx
-    version = ""
-    patch = last_match(RE_PATCH, text)
-    if patch:
-        vers = re.findall(r"(\d+\.\d+\.\d+)@[0-9a-f]+", patch.group())
-        if vers:
-            version = vers[-1]
+    # 日志形如：Restart patch begin Windows-Release 1.39.0@xxx 1.0.0@xxx 1.39.2@xxx
+    # 若本文件取不到（日志截断、更新后未打出），留空，由 main() 走兜底链。
+    vers = bundle_versions(text)
+    version = vers[-1] if vers else ""
 
     if not valid_ticket(ticket):
         print(f"warning: unexpected ticket format (want base64(32 hex)): {ticket}", file=sys.stderr)
@@ -161,7 +198,7 @@ def sh(v: object) -> str:
 
 def emit_command(r: dict, args: argparse.Namespace) -> None:
     logfile = args.logfile or time.strftime("logs/afk-%Y%m%d.log")
-    ver = r.get("version") or "1.39.1"
+    ver = args.ver or r.get("version") or DEFAULT_VERSION
     print(
         "./bin/mdtx.exe -host {host} -port {port} "
         "-uid {uid} -token {token} -ticket {ticket} -ts {ts} -ver {ver} "
@@ -190,6 +227,7 @@ def main() -> int:
     ap.add_argument("--host", default=DEFAULT_HOST, help=f"--command 用目标地址（默认 {DEFAULT_HOST}）")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"--command 用端口（默认 {DEFAULT_PORT}）")
     ap.add_argument("--keepalive", default="24h", help="--command 的 -keepalive（默认 24h）")
+    ap.add_argument("--ver", help="强制指定客户端版本，覆盖自动提取与兜底")
     ap.add_argument("--logfile", help="--command 的 -logfile（默认 logs/afk-<日期>.log）")
     ap.add_argument("--allow-expired", action="store_true", help="ticket 已过期时仍以 0 退出")
     args = ap.parse_args()
@@ -217,6 +255,21 @@ def main() -> int:
 
     print(f"log: {r['log']}", file=sys.stderr)
     print(f"account: {r['uid']}  ticket expires: {r['expires_at']}", file=sys.stderr)
+
+    # 版本兜底：版本号必须取「最新」来源（可能与凭证来自不同、更新的日志），
+    # 更新后客户端还没重新登录时，凭证在旧日志、版本在新日志/patch_log。
+    if args.ver:
+        ver, src = args.ver, "cli:--ver"
+    else:
+        log_dir = os.path.dirname(args.log) if args.log else args.dir
+        ver, src = detect_version(candidates, log_dir)
+        if r.get("version") and ver and r["version"] != ver:
+            print(f"warning: version mismatch, using {ver} from {src} "
+                  f"(login log had {r['version']})", file=sys.stderr)
+        ver = ver or r.get("version") or DEFAULT_VERSION
+    r["version"] = ver
+    r["version_source"] = src
+    print(f"version: {ver} ({src})", file=sys.stderr)
 
     expired = int(r["timestamp"]) <= int(time.time())
     if expired:

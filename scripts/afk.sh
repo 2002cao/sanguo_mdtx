@@ -11,7 +11,8 @@
 # 可用环境变量覆盖：
 #   MDTX_HOST=47.101.186.175  MDTX_PORT=20010
 #   MDTX_KEEPALIVE=24h        MDTX_PING=3s
-#   MDTX_VER=1.39.1           NSLG_LOG_DIR=<客户端日志目录>
+#   MDTX_VER=1.39.2           NSLG_LOG_DIR=<客户端日志目录>
+#   （未设 MDTX_VER 时自动用脚本从最新日志提取的版本）
 set -u
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +24,7 @@ PORT="${MDTX_PORT:-20010}"
 KEEP="${MDTX_KEEPALIVE:-24h}"
 PING="${MDTX_PING:-3s}"
 VER_OVERRIDE="${MDTX_VER:-}"
-VER="${VER_OVERRIDE:-1.39.1}"
+VER="${VER_OVERRIDE:-}"
 
 LOOP_LOG="$ROOT/logs/afk-loop.out"
 RUN_LOG="$ROOT/logs/afk-run.out"
@@ -76,7 +77,8 @@ extract_creds() {
     local out
     out="$("$PY" -I "$ROOT/scripts/extract-login-from-log.py" 2>>"$LOOP_LOG")" || return 1
     eval "$out"
-    if [ -z "$VER_OVERRIDE" ] && [ -n "${MDTX_VER:-}" ]; then VER="$MDTX_VER"; fi
+    # 版本优先级：MDTX_VER 环境变量 > 脚本提取的最新 bundle 版本 > 脚本内置默认值
+    if [ -n "$VER_OVERRIDE" ]; then VER="$VER_OVERRIDE"; else VER="${MDTX_VER:-}"; fi
     now="$(date +%s)"
     if [ "${MDTX_TS:-0}" -le "$now" ]; then
         echo "[afk] $(date '+%F %T') ticket 已过期（$MDTX_TS <= $now），请重新登录客户端" >>"$RETRY_LOG"
